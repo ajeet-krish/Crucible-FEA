@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenMP and Eigen3 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libomp-dev libeigen3-dev
+
+      - name: Install OpenMP and Eigen3 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp eigen
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Example job smoke test
+        run: |
+          ./build/crucible capabilities > build/capabilities.json
+          ./build/crucible validate examples/jobs/lug_static.json
+          ./build/crucible run examples/jobs/lug_static.json --out build/example_run --overwrite > build/example_result.json
+          grep -q '"status":"ok"' build/example_result.json
+          grep -q '"verdict":"verified"' build/example_result.json
+          test -f build/example_run/report.md
+          test -f build/example_run/report.html
+          test -f build/example_run/verification.json
+
+      - name: Install and export smoke test
+        run: |
+          cmake --install build --prefix "$PWD/build/install"
+          test -f build/install/lib/cmake/crucible-fea/crucible-fea-config.cmake
+          test -f build/install/include/crucible/fea.hpp
+          test -x build/install/bin/crucible

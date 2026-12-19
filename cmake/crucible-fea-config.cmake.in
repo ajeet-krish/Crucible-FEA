@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+if(APPLE AND NOT DEFINED OpenMP_ROOT)
+  foreach(_omp_candidate /opt/homebrew/opt/libomp /usr/local/opt/libomp)
+    if(EXISTS "${_omp_candidate}/include/omp.h")
+      set(OpenMP_ROOT "${_omp_candidate}")
+      break()
+    endif()
+  endforeach()
+endif()
+include(CMakeFindDependencyMacro)
+find_dependency(OpenMP)
+include("${CMAKE_CURRENT_LIST_DIR}/crucible-fea-targets.cmake")
+
+check_required_components(crucible-fea)

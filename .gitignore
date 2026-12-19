@@ -1,0 +1,21 @@
+# Build and generated output
+build/
+output/
+runs/
+examples/jobs/runs/
+examples/runs/
+*.tmp
+
+# OS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors and IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

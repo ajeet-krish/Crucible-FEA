@@ -1,0 +1,176 @@
+cmake_minimum_required(VERSION 3.15)
+project(CrucibleFEA VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(_crucible_top_level ON)
+else()
+  set(_crucible_top_level OFF)
+endif()
+
+if(_crucible_top_level AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(CRUCIBLE_ENABLE_EIGEN "Enable Eigen3 sparse direct LDLT backend" ON)
+option(CRUCIBLE_BUILD_CLI "Build the crucible CLI executable" ${_crucible_top_level})
+option(CRUCIBLE_BUILD_TESTS "Build Google Test suite and CTest targets" ${_crucible_top_level})
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+# Optional Homebrew libomp discovery on Apple Silicon / Intel
+if(APPLE AND NOT DEFINED OpenMP_ROOT)
+  foreach(_omp_candidate /opt/homebrew/opt/libomp /usr/local/opt/libomp)
+    if(EXISTS "${_omp_candidate}/include/omp.h")
+      set(OpenMP_ROOT "${_omp_candidate}")
+      break()
+    endif()
+  endforeach()
+endif()
+
+find_package(OpenMP REQUIRED)
+
+# Optional Eigen3 detection for sparse direct LDLT
+set(CRUCIBLE_HAS_EIGEN 0)
+set(EIGEN3_INCLUDE_DIR "")
+if(CRUCIBLE_ENABLE_EIGEN)
+  find_package(Eigen3 3.3 QUIET NO_MODULE)
+  if(Eigen3_FOUND)
+    set(CRUCIBLE_HAS_EIGEN 1)
+  else()
+    if(EXISTS "/opt/homebrew/include/eigen3/Eigen/Sparse")
+      set(EIGEN3_INCLUDE_DIR "/opt/homebrew/include/eigen3")
+    elseif(EXISTS "/usr/local/include/eigen3/Eigen/Sparse")
+      set(EIGEN3_INCLUDE_DIR "/usr/local/include/eigen3")
+    elseif(EXISTS "/usr/include/eigen3/Eigen/Sparse")
+      set(EIGEN3_INCLUDE_DIR "/usr/include/eigen3")
+    else()
+      find_path(EIGEN3_INCLUDE_DIR Eigen/Sparse)
+    endif()
+    if(EIGEN3_INCLUDE_DIR)
+      set(CRUCIBLE_HAS_EIGEN 1)
+    endif()
+  endif()
+endif()
+
+set(FEA_HEADERS
+  src/adaptivity.hpp
+  src/buckling.hpp
+  src/cli_run.hpp
+  src/contact.hpp
+  src/convergence.hpp
+  src/dynamics.hpp
+  src/elements.hpp
+  src/elements_3d.hpp
+  src/explanation.hpp
+  src/fea.hpp
+  src/fea_types.hpp
+  src/gmsh_io.hpp
+  src/hash.hpp
+  src/interface_3d.hpp
+  src/job.hpp
+  src/json.hpp
+  src/loads_3d.hpp
+  src/locking_mitigation.hpp
+  src/mcp.hpp
+  src/mesh.hpp
+  src/nonlinear.hpp
+  src/plasticity.hpp
+  src/plots.hpp
+  src/png.hpp
+  src/postprocess.hpp
+  src/preconditioners.hpp
+  src/registry.hpp
+  src/resource_estimate.hpp
+  src/runtime.hpp
+  src/solver.hpp
+  src/sparse.hpp
+  src/thermal.hpp
+  src/thermal_3d.hpp
+  src/verification.hpp
+  src/vtk_export.hpp
+)
+
+add_library(crucible_fea STATIC src/crucible_fea.cpp ${FEA_HEADERS})
+add_library(crucible-fea::crucible_fea ALIAS crucible_fea)
+target_include_directories(crucible_fea PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crucible>)
+target_link_libraries(crucible_fea PUBLIC OpenMP::OpenMP_CXX)
+
+if(CRUCIBLE_HAS_EIGEN)
+  message(STATUS "CrucibleFEA: Eigen3 sparse direct backend ENABLED")
+  target_compile_definitions(crucible_fea PRIVATE CRUCIBLE_HAS_EIGEN=1)
+  if(Eigen3_FOUND)
+    get_target_property(_eigen_inc Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+    if(_eigen_inc)
+      target_include_directories(crucible_fea PRIVATE ${_eigen_inc})
+    else()
+      find_path(_eigen_fallback Eigen/Sparse)
+      if(_eigen_fallback)
+        target_include_directories(crucible_fea PRIVATE ${_eigen_fallback})
+      endif()
+    endif()
+  elseif(EIGEN3_INCLUDE_DIR)
+    target_include_directories(crucible_fea PRIVATE ${EIGEN3_INCLUDE_DIR})
+  endif()
+else()
+  message(STATUS "CrucibleFEA: Eigen3 not found, using built-in Cholesky + CG")
+endif()
+
+if(CRUCIBLE_BUILD_CLI)
+  add_executable(crucible src/main_crucible.cpp)
+  target_link_libraries(crucible PRIVATE crucible_fea)
+endif()
+
+if(CRUCIBLE_BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+  )
+  set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+
+  enable_testing()
+  add_executable(FEA_Tests tests/fea_test.cpp)
+  target_link_libraries(FEA_Tests PRIVATE crucible_fea GTest::gtest_main)
+  add_test(NAME crucible_tests COMMAND FEA_Tests)
+  set_tests_properties(crucible_tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
+# ------------------------------------------------------------------
+# Install, export and package configuration for consumers and case studies
+# ------------------------------------------------------------------
+install(TARGETS crucible_fea EXPORT crucible-fea-targets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crucible)
+if(CRUCIBLE_BUILD_CLI)
+  install(TARGETS crucible RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(DIRECTORY src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crucible
+  FILES_MATCHING PATTERN "*.hpp")
+install(EXPORT crucible-fea-targets
+  FILE crucible-fea-targets.cmake
+  NAMESPACE crucible-fea::
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crucible-fea)
+configure_package_config_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/crucible-fea-config.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/crucible-fea-config.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crucible-fea)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/crucible-fea-config-version.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/crucible-fea-config.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/crucible-fea-config-version.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crucible-fea)
